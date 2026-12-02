@@ -25,6 +25,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { cache } from "react";
 import { seedFixedCostConfig, seedFixedCosts, seedMaterials, seedProducts } from "@/lib/seed";
 import { DEFAULT_FIXED_COST_CONFIG, type FixedCost, type FixedCostConfig } from "@/lib/fixed-costs";
 import type { LibraryMaterial } from "@/lib/materials";
@@ -53,7 +54,7 @@ const FILE_FOR: Record<StoreKey, string> = {
  * edit is read-modify-write, so quietly showing the sample shop after a hiccup
  * could save over someone's real data on their next click.
  */
-async function load<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
+async function read<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
   if (supabaseConfigured) {
     const user = await currentUser();
     // The proxy keeps signed-out visitors off every page; this is the safety net.
@@ -73,7 +74,7 @@ async function load<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
   try {
     const file = path.join(DATA_DIR, FILE_FOR[key]);
     if (!fs.existsSync(file)) {
-      await save(key, seeds.demo);
+      await write(key, seeds.demo);
       return seeds.demo;
     }
     return JSON.parse(fs.readFileSync(file, "utf8")) as T;
@@ -82,8 +83,7 @@ async function load<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
   }
 }
 
-/** Write a collection whole. */
-async function save<T>(key: StoreKey, value: T): Promise<void> {
+async function write<T>(key: StoreKey, value: T): Promise<void> {
   if (supabaseConfigured) {
     const user = await currentUser();
     if (!user) throw new Error("Not signed in");
@@ -96,6 +96,34 @@ async function save<T>(key: StoreKey, value: T): Promise<void> {
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(path.join(DATA_DIR, FILE_FOR[key]), JSON.stringify(value, null, 2));
+}
+
+/**
+ * One request reads each collection ONCE. A page asks for settings in the
+ * layout and again in the page, and costs twice (list + config); each used to
+ * be its own round trip to the database. This per-request memo turns the
+ * repeats into free lookups. It lives only for one request (React `cache`), so
+ * nothing is ever served stale across requests, and `save` clears the entry so
+ * a read after a write in the same request sees the new data.
+ */
+const requestMemo = cache(() => new Map<StoreKey, Promise<unknown>>());
+
+function load<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
+  const memo = requestMemo();
+  const hit = memo.get(key) as Promise<T> | undefined;
+  if (hit) return hit;
+  const pending = read(key, seeds);
+  memo.set(key, pending);
+  // a failed read must not be remembered, or a retry in the same request would fail too
+  pending.catch(() => memo.delete(key));
+  return pending;
+}
+
+/** Write a collection whole. */
+async function save<T>(key: StoreKey, value: T): Promise<void> {
+  requestMemo().delete(key);
+  await write(key, value);
+  requestMemo().delete(key);
 }
 
 // ── products ────────────────────────────────────────────────────────────────
