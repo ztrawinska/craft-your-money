@@ -4,40 +4,38 @@
  * It talks to ONE async key/value interface (`load`/`save`) with two backends,
  * chosen at import time by the environment:
  *
- * - **Redis (Upstash / Vercel KV)** in production — a writable, shared store.
- *   Serverless filesystems are read-only, so the old file store threw on every
- *   save once deployed. Redis is picked whenever its REST credentials are set.
- * - **A JSON file under .data/** for local development — zero setup, and it
- *   keeps local edits off the production data. Picked when there are no Redis
- *   credentials.
+ * - **Supabase (Postgres)** whenever its keys are set — the `store` table, one
+ *   row per person per collection. Every query runs as the signed-in person and
+ *   row-level security keeps their rows private, so the same code serves your
+ *   own account and every demo visitor.
+ * - **A JSON file under .data/** for local development without keys — zero
+ *   setup, and it keeps local edits off the real data.
  *
  * Everything above the two helpers is backend-agnostic: each collection is one
  * JSON blob under a stable key (products / settings / materials / costs), read
- * whole and written whole — the same simple shape as before, now async because
- * a network store can't be synchronous. Swapping to a real relational schema
- * later still only touches this file.
+ * whole and written whole. Moving to a fully relational schema later still
+ * only touches this file.
+ *
+ * What a collection holds the first time it is read depends on who is asking
+ * (a `Seeds` pair): a demo visitor starts from the sample shop, a real account
+ * starts empty — your own products, not the demo's.
  *
  * The "node:fs" import keeps this server-only by construction: a client bundle
  * that tried to include it would fail to build.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { Redis } from "@upstash/redis";
 import { seedFixedCostConfig, seedFixedCosts, seedMaterials, seedProducts } from "@/lib/seed";
-import type { FixedCost, FixedCostConfig } from "@/lib/fixed-costs";
+import { DEFAULT_FIXED_COST_CONFIG, type FixedCost, type FixedCostConfig } from "@/lib/fixed-costs";
 import type { LibraryMaterial } from "@/lib/materials";
 import type { Product, ProductType } from "@/lib/products";
 import { DEFAULT_SETTINGS, type Settings } from "@/lib/settings";
-
-// ── backend selection ───────────────────────────────────────────────────────
-// The Vercel↔Upstash integration injects KV_REST_API_*; a bare Upstash project
-// uses UPSTASH_REDIS_REST_*. Accept either so it works however the store was
-// provisioned. No credentials → the file backend (local dev).
-const REDIS_URL = process.env.KV_REST_API_URL ?? process.env.UPSTASH_REDIS_REST_URL;
-const REDIS_TOKEN = process.env.KV_REST_API_TOKEN ?? process.env.UPSTASH_REDIS_REST_TOKEN;
-const redis = REDIS_URL && REDIS_TOKEN ? new Redis({ url: REDIS_URL, token: REDIS_TOKEN }) : null;
+import { createClient, currentUser, supabaseConfigured } from "@/lib/supabase/server";
 
 type StoreKey = "products" | "settings" | "materials" | "costs";
+
+/** What a collection starts as: the sample shop for demo visitors, blank for a real account. */
+type Seeds<T> = { demo: T; fresh: T };
 
 const DATA_DIR = path.join(process.cwd(), ".data");
 const FILE_FOR: Record<StoreKey, string> = {
@@ -48,35 +46,52 @@ const FILE_FOR: Record<StoreKey, string> = {
 };
 
 /**
- * Read a collection. On first read the key is empty, so we seed it (and persist
- * the seed) so later reads and writes share one baseline. Any backend error
- * degrades to the in-memory seed rather than crashing a page render.
+ * Read a collection. The first read finds nothing, so we start it from the
+ * right seed and persist it, so later reads and writes share one baseline.
+ *
+ * On Supabase a failed read THROWS rather than showing a placeholder: every
+ * edit is read-modify-write, so quietly showing the sample shop after a hiccup
+ * could save over someone's real data on their next click.
  */
-async function load<T>(key: StoreKey, seed: T): Promise<T> {
+async function load<T>(key: StoreKey, seeds: Seeds<T>): Promise<T> {
+  if (supabaseConfigured) {
+    const user = await currentUser();
+    // The proxy keeps signed-out visitors off every page; this is the safety net.
+    if (!user) return seeds.fresh;
+    const seed = user.is_anonymous ? seeds.demo : seeds.fresh;
+    const supabase = await createClient();
+    const { data, error } = await supabase.from("store").select("value").eq("key", key).maybeSingle();
+    if (error) throw error;
+    if (data) return data.value as T;
+    // Two reads can race on a brand-new account; the loser must not overwrite.
+    const { error: seedError } = await supabase
+      .from("store")
+      .upsert({ user_id: user.id, key, value: seed }, { onConflict: "user_id,key", ignoreDuplicates: true });
+    if (seedError) throw seedError;
+    return seed;
+  }
   try {
-    if (redis) {
-      const value = await redis.get<T>(key);
-      if (value == null) {
-        await redis.set(key, seed);
-        return seed;
-      }
-      return value;
-    }
     const file = path.join(DATA_DIR, FILE_FOR[key]);
     if (!fs.existsSync(file)) {
-      await save(key, seed);
-      return seed;
+      await save(key, seeds.demo);
+      return seeds.demo;
     }
     return JSON.parse(fs.readFileSync(file, "utf8")) as T;
   } catch {
-    return seed;
+    return seeds.demo;
   }
 }
 
 /** Write a collection whole. */
 async function save<T>(key: StoreKey, value: T): Promise<void> {
-  if (redis) {
-    await redis.set(key, value);
+  if (supabaseConfigured) {
+    const user = await currentUser();
+    if (!user) throw new Error("Not signed in");
+    const supabase = await createClient();
+    const { error } = await supabase
+      .from("store")
+      .upsert({ user_id: user.id, key, value, updated_at: new Date().toISOString() }, { onConflict: "user_id,key" });
+    if (error) throw error;
     return;
   }
   fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -86,7 +101,7 @@ async function save<T>(key: StoreKey, value: T): Promise<void> {
 // ── products ────────────────────────────────────────────────────────────────
 
 export async function listProducts(): Promise<Product[]> {
-  return load("products", seedProducts);
+  return load("products", { demo: seedProducts, fresh: [] });
 }
 
 export async function getProduct(id: string): Promise<Product | undefined> {
@@ -167,9 +182,13 @@ export async function createDraft(name: string, type: ProductType): Promise<Prod
 
 // ── account settings ──────────────────────────────────────────────────────
 
+// A real account starts with VAT off (PRD: no VAT copy anywhere until switched on);
+// the demo shop is priced gross with VAT, so it keeps DEFAULT_SETTINGS.
+const FRESH_SETTINGS: Settings = { ...DEFAULT_SETTINGS, vatEnabled: false };
+
 export async function getSettings(): Promise<Settings> {
   // spread over defaults so a new field added later still has a value
-  return { ...DEFAULT_SETTINGS, ...(await load("settings", DEFAULT_SETTINGS)) };
+  return { ...DEFAULT_SETTINGS, ...(await load("settings", { demo: DEFAULT_SETTINGS, fresh: FRESH_SETTINGS })) };
 }
 
 export async function saveSettings(s: Settings): Promise<void> {
@@ -179,7 +198,7 @@ export async function saveSettings(s: Settings): Promise<void> {
 // ── materials library ───────────────────────────────────────────────────────
 
 export async function listMaterials(): Promise<LibraryMaterial[]> {
-  return load("materials", seedMaterials);
+  return load("materials", { demo: seedMaterials, fresh: [] });
 }
 
 export async function saveMaterial(material: LibraryMaterial): Promise<void> {
@@ -201,10 +220,13 @@ export async function deleteMaterial(id: string): Promise<void> {
 // ── fixed / business costs ──────────────────────────────────────────────────
 
 type CostsFile = { costs: FixedCost[]; config: FixedCostConfig };
-const seedCosts: CostsFile = { costs: seedFixedCosts, config: seedFixedCostConfig };
+const COST_SEEDS: Seeds<CostsFile> = {
+  demo: { costs: seedFixedCosts, config: seedFixedCostConfig },
+  fresh: { costs: [], config: DEFAULT_FIXED_COST_CONFIG },
+};
 
 async function readCosts(): Promise<CostsFile> {
-  return load("costs", seedCosts);
+  return load("costs", COST_SEEDS);
 }
 
 export async function getFixedCosts(): Promise<FixedCost[]> {

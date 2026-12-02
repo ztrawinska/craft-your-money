@@ -63,7 +63,7 @@ A design-led build, in this order:
 - **Tailwind CSS v4**, with the tokens declared as `@theme`; a handful of **shadcn/ui** primitives (Drawer, Input, Switch, Popover) re-skinned to the tokens
 - **Vitest** — the pricing maths, status thresholds, the tokens ↔ CSS guard
 - **Anthropic SDK** — Price Check, structured output, server-only
-- **Upstash Redis** in production, a JSON file under `.data/` locally — one key/value interface, backend picked by environment
+- **Supabase (Postgres + Auth)** in production, a JSON file under `.data/` locally — one key/value interface, backend picked by environment
 
 ## Run it
 
@@ -90,7 +90,7 @@ npm run check:tells  # design-system tells in src/ — reports; fails only on sp
 | [`src/lib/pricing.ts`](src/lib/pricing.ts) | The pricing maths: direct cost, full cost, calculated price, margin, profit |
 | [`src/lib/status.ts`](src/lib/status.ts) | The status model — label, chip tone and margin threshold in one table |
 | [`src/lib/price-review.ts`](src/lib/price-review.ts), [`price-review-llm.ts`](src/lib/price-review-llm.ts) | Price Check, scripted and live, same shape |
-| [`src/lib/store.ts`](src/lib/store.ts) | Persistence: Redis in production, a JSON file locally |
+| [`src/lib/store.ts`](src/lib/store.ts) | Persistence: Supabase (per-person rows) in production, a JSON file locally |
 | [`src/components/`](src/components/) | The components. Each file opens with the rule it enforces. |
 | [`src/app/design/`](src/app/design/) | The live design-system library |
 | [`design/tokens.json`](design/tokens.json) | The tokens in DTCG format, guarded by [`src/lib/tokens.test.ts`](src/lib/tokens.test.ts) |
