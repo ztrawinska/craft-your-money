@@ -13,15 +13,15 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
-const URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 export async function proxy(request: NextRequest) {
   // Local dev without Supabase keys uses the JSON-file store and no login.
-  if (!URL || !KEY) return NextResponse.next();
+  if (!SUPABASE_URL || !SUPABASE_KEY) return NextResponse.next();
 
   let response = NextResponse.next({ request });
-  const supabase = createServerClient(URL, KEY, {
+  const supabase = createServerClient(SUPABASE_URL, SUPABASE_KEY, {
     cookies: {
       getAll: () => request.cookies.getAll(),
       setAll(list) {

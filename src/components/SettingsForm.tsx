@@ -18,6 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
 import { num } from "@/components/inline-form";
 import { saveSettingsAction } from "@/app/settings/actions";
+import { signOut } from "@/app/login/actions";
 import { currencyCur, DEFAULT_CURRENCY } from "@/lib/currency";
 import type { Settings } from "@/lib/settings";
 
@@ -69,7 +70,9 @@ function NumberField({
   );
 }
 
-export function SettingsForm({ initial }: { initial: Settings }) {
+export type Account = { email: string | null; isDemo: boolean };
+
+export function SettingsForm({ initial, account = null }: { initial: Settings; account?: Account | null }) {
   const [benchRate, setBenchRate] = useState(String(initial.benchRate));
   const [targetMargin, setTargetMargin] = useState(String(initial.targetMarginPct));
   const [currency, setCurrency] = useState(initial.currency);
@@ -164,6 +167,27 @@ export function SettingsForm({ initial }: { initial: Settings }) {
             Fixed for now — adjustable in a later version.
           </p>
         </section>
+
+        {/* account — only when there is a login (not in local dev) */}
+        {account && (
+          <section className="border-t border-ink/7 pt-6">
+            <SectionLabel>Account</SectionLabel>
+            <div className="divide-y divide-ink/7">
+              <Row
+                label={account.isDemo ? "You're exploring the demo" : (account.email ?? "Signed in")}
+                help={
+                  account.isDemo
+                    ? "This sample shop is yours alone to change. Signing out leaves it behind."
+                    : undefined
+                }
+              >
+                <form action={signOut}>
+                  <Button type="submit">Sign out</Button>
+                </form>
+              </Row>
+            </div>
+          </section>
+        )}
       </div>
 
       {/* save bar */}
